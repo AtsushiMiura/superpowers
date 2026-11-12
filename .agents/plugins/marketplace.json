@@ -1,14 +1,14 @@
 {
   "name": "superpowers-dev",
   "interface": {
-    "displayName": "Superpowers Dev"
+    "displayName": "Superpowers (Policy-Modified)"
   },
   "plugins": [
     {
       "name": "superpowers",
       "source": {
-        "source": "url",
-        "url": "./"
+        "source": "local",
+        "path": "./"
       },
       "policy": {
         "installation": "AVAILABLE",
