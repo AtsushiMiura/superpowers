@@ -24,6 +24,27 @@ class ApplyCodexPolicyTests(unittest.TestCase):
             encoding="utf-8",
         )
 
+
+        marketplace_path = root / ".agents" / "plugins" / "marketplace.json"
+        marketplace_path.parent.mkdir(parents=True, exist_ok=True)
+        marketplace_path.write_text(
+            json.dumps(
+                {
+                    "name": "superpowers-dev",
+                    "interface": {"displayName": "Superpowers Dev"},
+                    "plugins": [
+                        {
+                            "name": "superpowers",
+                            "source": {"source": "url", "url": "./"},
+                            "category": "Developer Tools",
+                        }
+                    ],
+                },
+                indent=2,
+            ) + "\n",
+            encoding="utf-8",
+        )
+
     def make_skill(
         self, root: Path, name: str, metadata: str | None = None
     ) -> Path:
@@ -61,6 +82,11 @@ class ApplyCodexPolicyTests(unittest.TestCase):
             "displayName"
         ]
 
+
+    def read_marketplace(self, root: Path) -> dict:
+        path = root / ".agents" / "plugins" / "marketplace.json"
+        return json.loads(path.read_text(encoding="utf-8"))
+
     def test_apply_creates_allowlisted_and_explicit_only_sidecars(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -81,7 +107,62 @@ class ApplyCodexPolicyTests(unittest.TestCase):
                 "allow_implicit_invocation: false",
                 self.metadata(root, "brainstorming"),
             )
-            self.assertEqual(self.display_name(root), "Superpowers (My Policy)")
+            self.assertEqual(self.display_name(root), "Superpowers (Policy-Modified)")
+
+
+    def test_apply_updates_marketplace_and_preserves_other_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_complete_fixture(root)
+            marketplace_path = root / ".agents" / "plugins" / "marketplace.json"
+            before = self.read_marketplace(root)
+
+            result = self.run_script(root)
+            after = self.read_marketplace(root)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(after["interface"]["displayName"], "Superpowers (Policy-Modified)")
+            self.assertEqual(
+                after["plugins"][0]["source"], {"source": "local", "path": "./"}
+            )
+            self.assertEqual(after["name"], before["name"])
+            self.assertEqual(after["plugins"][0]["category"], before["plugins"][0]["category"])
+
+            generated = marketplace_path.read_bytes()
+            self.assertEqual(self.run_script(root).returncode, 0)
+            self.assertEqual(marketplace_path.read_bytes(), generated)
+            self.assertEqual(self.run_script(root, check=True).returncode, 0)
+
+    def test_check_reports_marketplace_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_complete_fixture(root)
+            self.assertEqual(self.run_script(root).returncode, 0)
+            marketplace_path = root / ".agents" / "plugins" / "marketplace.json"
+            manifest = self.read_marketplace(root)
+            manifest["interface"]["displayName"] = "Superpowers Dev"
+            marketplace_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+            result = self.run_script(root, check=True)
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("marketplace configuration drift", result.stderr)
+
+    def test_unexpected_marketplace_source_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_complete_fixture(root)
+            marketplace_path = root / ".agents" / "plugins" / "marketplace.json"
+            manifest = self.read_marketplace(root)
+            manifest["plugins"][0]["source"] = {
+                "source": "url", "url": "https://github.com/another/repo"
+            }
+            marketplace_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+            result = self.run_script(root)
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("unsupported superpowers marketplace source", result.stderr)
 
     def test_apply_preserves_unrelated_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -122,7 +203,7 @@ class ApplyCodexPolicyTests(unittest.TestCase):
             self.assertEqual(first.returncode, 0, first.stderr)
             self.assertEqual(second.returncode, 0, second.stderr)
             self.assertEqual(before, after)
-            self.assertEqual(self.display_name(root), "Superpowers (My Policy)")
+            self.assertEqual(self.display_name(root), "Superpowers (Policy-Modified)")
 
     def test_check_reports_plugin_display_name_drift(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -133,7 +214,7 @@ class ApplyCodexPolicyTests(unittest.TestCase):
             manifest = root / ".codex-plugin" / "plugin.json"
             manifest.write_text(
                 manifest.read_text(encoding="utf-8").replace(
-                    "Superpowers (My Policy)", "Superpowers"
+                    "Superpowers (Policy-Modified)", "Superpowers"
                 ),
                 encoding="utf-8",
             )

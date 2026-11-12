@@ -14,7 +14,7 @@ ALLOW_IMPLICIT = frozenset(
         "verification-before-completion",
     }
 )
-PLUGIN_DISPLAY_NAME = "Superpowers (My Policy)"
+PLUGIN_DISPLAY_NAME = "Superpowers (Policy-Modified)"
 
 TOP_LEVEL_KEY = re.compile(r"^([A-Za-z0-9_.-]+)\s*:")
 POLICY_KEY = re.compile(r'''^(?:policy|"policy"|'policy')\s*:''')
@@ -133,6 +133,37 @@ def apply_plugin_display_name(root: Path, check: bool) -> bool:
     return True
 
 
+def apply_marketplace(root: Path, check: bool) -> bool:
+    marketplace_path = root / ".agents" / "plugins" / "marketplace.json"
+    try:
+        marketplace = json.loads(marketplace_path.read_text(encoding="utf-8"))
+        entries = [
+            entry for entry in marketplace["plugins"]
+            if isinstance(entry, dict) and entry.get("name") == "superpowers"
+        ]
+        if len(entries) != 1:
+            raise PolicyError("expected exactly one superpowers marketplace entry")
+        source = entries[0]["source"]
+        interface = marketplace["interface"]
+        current_name = interface["displayName"]
+    except (FileNotFoundError, json.JSONDecodeError, KeyError, TypeError) as error:
+        raise PolicyError(f"invalid Codex marketplace manifest: {marketplace_path}") from error
+
+    desired_source = {"source": "local", "path": "./"}
+    if source not in ({"source": "url", "url": "./"}, desired_source):
+        raise PolicyError(f"unsupported superpowers marketplace source: {source!r}")
+    if source == desired_source and current_name == PLUGIN_DISPLAY_NAME:
+        return False
+    if check:
+        raise PolicyError("marketplace configuration drift")
+    entries[0]["source"] = desired_source
+    interface["displayName"] = PLUGIN_DISPLAY_NAME
+    marketplace_path.write_text(
+        json.dumps(marketplace, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    return True
+
 def apply_policy(root: Path, check: bool) -> list[str]:
     skills = discover_skills(root)
     missing = sorted(ALLOW_IMPLICIT.difference(skills))
@@ -191,6 +222,7 @@ def main() -> int:
     try:
         changed = apply_policy(args.root.resolve(), args.check)
         display_name_changed = apply_plugin_display_name(args.root.resolve(), args.check)
+        marketplace_changed = apply_marketplace(args.root.resolve(), args.check)
     except (OSError, PolicyError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
@@ -200,9 +232,11 @@ def main() -> int:
         print(f"checked {skill_count} skill policies; no drift")
     else:
         display_name_status = "updated" if display_name_changed else "unchanged"
+        marketplace_status = "updated" if marketplace_changed else "unchanged"
         print(
             f"updated {len(changed)} skill policies; "
-            f"plugin display name {display_name_status}"
+            f"plugin display name {display_name_status}; "
+            f"marketplace {marketplace_status}"
         )
     return 0
 
